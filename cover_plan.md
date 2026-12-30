@@ -54,22 +54,65 @@ While the cover is open, the position is chosen in this order:
 
 The simplest setup is two **Date and/or time** helpers (time only).
 
-To use different times on weekends, or per mode, keep the automation as it is and let a template helper pick the time. Create a **Template sensor** with device class **Timestamp**, one for opening and one for closing:
+To use different times on weekends, or per mode, keep the automation as it is and let a template helper pick the time. The sensor shows today's time, so it can also be used on a dashboard.
+
+### Name the time helpers
+
+Create two time helpers per plan, and use the same name format for all of them:
+
+| Plan | Open | Close |
+|---|---|---|
+| Weekday | `input_datetime.cover_weekday_open` | `input_datetime.cover_weekday_close` |
+| Weekend | `input_datetime.cover_weekend_open` | `input_datetime.cover_weekend_close` |
+| Vacation | `input_datetime.cover_vacation_open` | `input_datetime.cover_vacation_close` |
+| Home office | `input_datetime.cover_home_office_open` | `input_datetime.cover_home_office_close` |
+
+For a mode, the middle part is the mode name in lower case, with `_` instead of spaces. "Home office" becomes `home_office`.
+
+### Create the sensors
+
+Create a **Template sensor** with device class **Timestamp** for the open time. This example uses a mode selector called `input_select.mode`:
+
+```jinja
+{% set auto = 'weekend' if now().weekday() >= 5 else 'weekday' %}
+{% set mode = states('input_select.mode') | slugify %}
+{% set found = states['input_datetime.cover_' ~ mode ~ '_open'] is not none
+   and states['input_datetime.cover_' ~ mode ~ '_close'] is not none %}
+{% set plan = mode if found else auto %}
+{{ today_at(states('input_datetime.cover_' ~ plan ~ '_open')) }}
+```
+
+Create one more for the close time. It is the same, except that the last line ends with `_close`:
+
+```jinja
+{{ today_at(states('input_datetime.cover_' ~ plan ~ '_close')) }}
+```
+
+Select the two sensors as open time and close time in the automation.
+
+Without a mode selector, this is enough:
 
 ```jinja
 {% set plan = 'weekend' if now().weekday() >= 5 else 'weekday' %}
 {{ today_at(states('input_datetime.cover_' ~ plan ~ '_open')) }}
 ```
 
-With a mode selector:
+### Add a new mode
+
+For a mode called "Guests":
+
+1. Add `Guests` to the mode selector.
+2. Create `input_datetime.cover_guests_open` and `input_datetime.cover_guests_close`, and set the times.
+
+The sensors and the automation need no changes. If one of the two helpers is missing, the weekday or weekend times are used.
+
+### Weekend times for one mode
+
+To let a mode apply only on weekdays, such as "Home office", change the `plan` line:
 
 ```jinja
-{% set auto = 'weekend' if now().weekday() >= 5 else 'weekday' %}
-{% set plan = {'Vacation': 'vacation', 'Sick': 'sick'}.get(states('input_select.mode'), auto) %}
-{{ today_at(states('input_datetime.cover_' ~ plan ~ '_open')) }}
+{% set plan = mode if found and not (auto == 'weekend' and mode == 'home_office') else auto %}
 ```
-
-The sensor shows today's time, so it can also be used on a dashboard.
 
 ## Troubleshooting
 
