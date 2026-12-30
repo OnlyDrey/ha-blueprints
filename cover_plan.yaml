@@ -1,8 +1,7 @@
 blueprint:
   name: Cover Plan
   description: >-
-    One plan for one or more covers, with one open time and one close time.
-    Create one automation per plan (weekday, weekend, vacation and so on).
+    One simple flow per room. Opens and closes one or more covers at two times.
     Required: covers, times and positions. Everything else is optional. If a
     sensor is missing, only that feature is dropped.
   domain: automation
@@ -23,10 +22,13 @@ blueprint:
               multiple: true
         open_time:
           name: Open time
-          description: Time helper.
+          description: Time helper, or a timestamp sensor.
           selector:
             entity:
-              domain: input_datetime
+              filter:
+                - domain: input_datetime
+                - domain: sensor
+                  device_class: timestamp
         open_position:
           name: Open position
           default: 75
@@ -37,10 +39,13 @@ blueprint:
               unit_of_measurement: "%"
         close_time:
           name: Close time
-          description: Time helper. Must be later in the day than the open time.
+          description: Time helper, or a timestamp sensor. Must be later in the day than the open time.
           selector:
             entity:
-              domain: input_datetime
+              filter:
+                - domain: input_datetime
+                - domain: sensor
+                  device_class: timestamp
         close_position:
           name: Closed position
           default: 0
@@ -49,40 +54,6 @@ blueprint:
               min: 0
               max: 100
               unit_of_measurement: "%"
-    when:
-      name: When the plan applies (optional)
-      icon: mdi:calendar
-      input:
-        weekdays:
-          name: Weekdays
-          default: [mon, tue, wed, thu, fri, sat, sun]
-          selector:
-            select:
-              multiple: true
-              options:
-                - { label: Monday, value: mon }
-                - { label: Tuesday, value: tue }
-                - { label: Wednesday, value: wed }
-                - { label: Thursday, value: thu }
-                - { label: Friday, value: fri }
-                - { label: Saturday, value: sat }
-                - { label: Sunday, value: sun }
-        mode_entity:
-          name: Mode selector
-          description: Without a mode selector, the plan always applies on the selected days.
-          default: []
-          selector:
-            entity:
-              domain: input_select
-        modes:
-          name: Applies in these modes
-          description: Empty means all modes. Type your own values to match your mode selector.
-          default: []
-          selector:
-            select:
-              multiple: true
-              custom_value: true
-              options: [Auto, Home office, Sick, Vacation]
     switches:
       name: Switches
       icon: mdi:toggle-switch
@@ -95,7 +66,7 @@ blueprint:
             boolean:
         adjust:
           name: Sun and temperature can move the cover
-          description: Off means that only times and mode changes move the cover.
+          description: Off means that only the open and close times move the cover.
           default: true
           selector:
             boolean:
@@ -185,6 +156,34 @@ blueprint:
               max: 40
               step: 0.5
               unit_of_measurement: "°C"
+    exception:
+      name: Different closed position (optional)
+      icon: mdi:calendar-star
+      collapsed: true
+      input:
+        exception_entity:
+          name: Mode selector
+          default: []
+          selector:
+            entity:
+              domain: input_select
+        exception_modes:
+          name: In these modes
+          description: Type the values exactly as in the mode selector.
+          default: []
+          selector:
+            select:
+              multiple: true
+              custom_value: true
+              options: []
+        exception_position:
+          name: Closed position in these modes
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 100
+              unit_of_measurement: "%"
 
 mode: queued
 max: 10
@@ -194,8 +193,9 @@ variables:
   covers: !input covers
   open_position: !input open_position
   close_position: !input close_position
-  mode_entity: !input mode_entity
-  modes: !input modes
+  exception_entity: !input exception_entity
+  exception_modes: !input exception_modes
+  exception_position: !input exception_position
   stay_down: !input stay_down
   adjust: !input adjust
   blocker: !input blocker
@@ -207,6 +207,12 @@ variables:
   hot_position: !input hot_position
   temp_on: !input temp_on
   temp_off: !input temp_off
+  closing_position: >-
+    {% if exception_entity is string and exception_entity and states(exception_entity) in exception_modes %}
+    {{ exception_position | int }}
+    {% else %}
+    {{ close_position | int }}
+    {% endif %}
   # Position while open: heat first, then sun, otherwise the open position.
   plan_position: >-
     {% set adjusting = trigger.id | default('') in ['sun', 'temperature'] %}
@@ -240,11 +246,13 @@ triggers:
     trigger: time
     at: !input close_time
     id: close
-  - alias: Mode changed
+  - alias: Open or close time changed
     trigger: state
-    entity_id: !input mode_entity
+    entity_id:
+      - !input open_time
+      - !input close_time
     to: null
-    id: mode
+    id: changed
   - alias: Sunny
     trigger: numeric_state
     entity_id: !input lux_sensor
@@ -270,65 +278,12 @@ triggers:
     for: "00:10:00"
     id: temperature
 
-conditions:
-  - alias: Right weekday
-    condition: time
-    weekday: !input weekdays
-  - alias: Right mode
-    condition: template
-    value_template: >-
-      {{ not (mode_entity is string and mode_entity) or modes | count == 0
-         or states(mode_entity) in modes }}
-
 actions:
   - choose:
-      - alias: Close time
+      - alias: Open time
         conditions:
           - condition: trigger
-            id: close
-        sequence:
-          - alias: Close
-            action: cover.set_cover_position
-            target:
-              entity_id: !input covers
-            data:
-              position: !input close_position
-      - alias: Switched to this plan outside open hours
-        conditions:
-          - condition: trigger
-            id: mode
-          - alias: The plan did not apply before the change
-            condition: template
-            value_template: >-
-              {{ modes | count > 0 and trigger.from_state is not none
-                 and trigger.from_state.state not in modes + ['unknown', 'unavailable'] }}
-          - condition: not
-            conditions:
-              - condition: time
-                after: !input open_time
-                before: !input close_time
-        sequence:
-          - alias: Close
-            action: cover.set_cover_position
-            target:
-              entity_id: !input covers
-            data:
-              position: !input close_position
-      - alias: Open time, or switched to this plan during open hours
-        conditions:
-          - condition: or
-            conditions:
-              - condition: trigger
-                id: open
-              - alias: Switched to this plan
-                condition: and
-                conditions:
-                  - condition: trigger
-                    id: mode
-                  - condition: template
-                    value_template: >-
-                      {{ modes | count > 0 and trigger.from_state is not none
-                         and trigger.from_state.state not in modes + ['unknown', 'unavailable'] }}
+            id: open
         sequence:
           - alias: Wait if opening is blocked
             if:
@@ -343,17 +298,75 @@ actions:
             condition: time
             after: !input open_time
             before: !input close_time
-          - alias: Still the right mode
-            condition: template
-            value_template: >-
-              {{ not (mode_entity is string and mode_entity) or modes | count == 0
-                 or states(mode_entity) in modes }}
-          - alias: Open to the plan position
+          - alias: Open
             action: cover.set_cover_position
             target:
               entity_id: !input covers
             data:
               position: "{{ plan_position | int }}"
+      - alias: Close time
+        conditions:
+          - condition: trigger
+            id: close
+        sequence:
+          - alias: Close
+            action: cover.set_cover_position
+            target:
+              entity_id: !input covers
+            data:
+              position: "{{ closing_position | int }}"
+      - alias: The times changed, and that changes what applies now
+        conditions:
+          - condition: trigger
+            id: changed
+          - alias: Now is between the old and the new time
+            condition: template
+            value_template: >-
+              {% set skip = ['unknown', 'unavailable'] %}
+              {% if trigger.from_state is none or trigger.to_state is none
+                 or trigger.from_state.state in skip or trigger.to_state.state in skip %}
+              false
+              {% else %}
+              {% set ns = namespace(t=[]) %}
+              {% for v in [trigger.from_state.state, trigger.to_state.state] %}
+              {% set ns.t = ns.t + [v if v | length == 8 else (v | as_datetime | as_local).strftime('%H:%M:%S')] %}
+              {% endfor %}
+              {{ ns.t | min <= now().strftime('%H:%M:%S') < ns.t | max }}
+              {% endif %}
+        sequence:
+          - delay: "00:00:02"
+          - alias: Follow the new times
+            if:
+              - condition: time
+                after: !input open_time
+                before: !input close_time
+            then:
+              - alias: Wait if opening is blocked
+                if:
+                  - condition: template
+                    value_template: "{{ blocker is string and blocker != '' and is_state(blocker, 'on') }}"
+                then:
+                  - wait_template: "{{ not is_state(blocker, 'on') }}"
+                    timeout: "03:00:00"
+                    continue_on_timeout: false
+                  - delay: "00:10:00"
+              - alias: Still within open hours
+                condition: time
+                after: !input open_time
+                before: !input close_time
+              - alias: Open
+                action: cover.set_cover_position
+                target:
+                  entity_id: !input covers
+                data:
+                  position: "{{ plan_position | int }}"
+            else:
+              - alias: Close
+                action: cover.set_cover_position
+                target:
+                  entity_id: !input covers
+                data:
+                  position: "{{ closing_position | int }}"
       - alias: Sun or temperature
         conditions:
           - condition: trigger
